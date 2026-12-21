@@ -181,14 +181,29 @@
       background-size: 100% 36px;
     }
 
+    /* The sheet is a clipping "window" that slides with transforms (GPU-only, no relayout/repaint),
+       while the inner parchment slides the opposite way so the content itself stays still. */
     .scroll-sheet-container {
-      height: 0px;
       overflow: hidden;
-      will-change: height;
+      overflow: clip;
+      overflow-clip-margin: 48px;
+      pointer-events: none;
+      transform: translate3d(0, -100%, 0);
+      will-change: transform;
+    }
+    .scroll-sheet-inner {
+      pointer-events: auto;
+      transform: translate3d(0, 100%, 0);
+      will-change: transform;
       box-shadow:
         0 24px 60px rgba(43, 33, 26, 0.22),
-        inset 0 18px 22px -10px rgba(43, 24, 8, 0.5),
-        inset 0 -18px 22px -10px rgba(43, 24, 8, 0.5);
+        inset 0 18px 22px -10px rgba(43, 24, 8, 0.5);
+    }
+    #bottom-roller { will-change: transform; }
+    /* Static paper-fibre texture (pre-rendered tile instead of a live full-height SVG filter) */
+    .paper-fibers-tile {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0.045 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E");
+      background-size: 220px 220px;
     }
 
     /* Curled Parchment Crease Shadow near Top & Bottom Rollers */
@@ -234,13 +249,7 @@
     #invite-gate.is-open { opacity: 0; visibility: hidden; pointer-events: none; }
   </style>
 
-  <!-- SVG Paper Grain Filter Definition -->
-  <svg class="hidden" aria-hidden="true">
-    <filter id="paper-fibers">
-      <feTurbulence type="fractalNoise" baseFrequency="0.75" numOctaves="3" stitchTiles="stitch" result="noise"/>
-      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.045 0"/>
-    </filter>
-  </svg>
+
 
   <!-- Floating Falling Petals Canvas -->
   <canvas id="royal-particles-canvas" class="fixed inset-0 pointer-events-none z-30"></canvas>
@@ -385,12 +394,13 @@
       <!-- =========================================================
            CONTINUOUS UNROLLING PARCHMENT SCROLL BODY
       ========================================================== -->
-      <div id="royal-scroll-sheet" class="scroll-sheet-container mx-6 sm:mx-14 handmade-parchment border-x-2 border-[#C8B496] relative">
-        <div id="royal-scroll-inner" class="relative">
-          <div class="absolute inset-0 pointer-events-none opacity-60" style="filter: url(#paper-fibers);"></div>
-          <!-- Top & Bottom Curled Parchment Shadows -->
+      <div id="royal-scroll-sheet" class="scroll-sheet-container mx-6 sm:mx-14 relative">
+        <!-- Bottom curl sits on the sheet window, so it always hugs the bottom roller as it unrolls -->
+        <div class="scroll-curl-bottom absolute inset-x-0 bottom-0 h-10 pointer-events-none z-30"></div>
+        <div id="royal-scroll-inner" class="scroll-sheet-inner handmade-parchment border-x-2 border-[#C8B496] relative">
+          <div class="absolute inset-0 pointer-events-none opacity-60 paper-fibers-tile"></div>
+          <!-- Top Curled Parchment Shadow -->
           <div class="scroll-curl-top absolute inset-x-0 top-0 h-8 pointer-events-none z-20"></div>
-          <div class="scroll-curl-bottom absolute inset-x-0 bottom-0 h-10 pointer-events-none z-20"></div>
           <!-- Subtle Golden Inner Border Lines Along Scroll Edges -->
           <div class="absolute inset-y-0 left-2 sm:left-4 w-[1px] bg-heritage-brass/35 pointer-events-none"></div>
           <div class="absolute inset-y-0 right-2 sm:right-4 w-[1px] bg-heritage-brass/35 pointer-events-none"></div>
@@ -799,7 +809,7 @@
       <!-- =========================================================
            BOTTOM CARVED WOODEN & BRASS SCROLL ROLLER
       ========================================================== -->
-      <div class="relative z-20 flex items-center justify-center select-none drop-shadow-[0_14px_20px_rgba(43,33,26,0.34)]" aria-hidden="true">
+      <div id="bottom-roller" class="relative z-20 flex items-center justify-center select-none drop-shadow-[0_14px_20px_rgba(43,33,26,0.34)]" aria-hidden="true">
         <!-- Left Turned Wooden Finial + Hanging Latkan -->
         <div class="relative -mr-1 shrink-0 flex items-center">
           <svg class="w-16 h-12 sm:w-24 sm:h-16" viewBox="0 0 110 70" fill="none">
@@ -830,7 +840,7 @@
 
         <!-- Center Rolled Parchment / Wooden Rod -->
         <div class="scroll-roller-cylinder flex-1 h-8 sm:h-11 rounded-sm relative overflow-hidden">
-          <div id="bottom-roller-sheen" class="scroll-roller-sheen absolute inset-0 opacity-50"></div>
+          <div id="bottom-roller-sheen" class="scroll-roller-sheen absolute inset-x-0 top-0 opacity-50" style="height: calc(100% + 36px); will-change: transform;"></div>
           <div class="absolute inset-x-0 top-1.5 h-[2px] bg-white/45"></div>
           <div class="absolute inset-x-0 bottom-1 h-[3px] bg-black/40"></div>
         </div>
@@ -868,35 +878,104 @@
   </main>
 
   <script>
+    /* Smooth unroll engine: native scrolling stays untouched; the parchment edge and bottom roller
+       glide (eased, frame-rate independent) toward a target that follows the scroll position. */
     let hasUnrolled = false;
-    let initialUnrollHeight = 0;
-    let currentAnimatedHeight = 0;
+    let entryRunning = false;
+    let entryFloor = 0;
+    let revealedHeight = 0;
+    let targetRevealHeight = 0;
+    let unrollRaf = null;
+    let lastTickTime = 0;
+    let revealItems = [];
+    const unrollEls = {};
+
+    function getUnrollEls() {
+      if (!unrollEls.sheet) {
+        unrollEls.sheet = document.getElementById('royal-scroll-sheet');
+        unrollEls.inner = document.getElementById('royal-scroll-inner');
+        unrollEls.roller = document.getElementById('bottom-roller');
+        unrollEls.sheen = document.getElementById('bottom-roller-sheen');
+      }
+      return unrollEls;
+    }
 
     function getFullScrollHeight() {
-      const scrollInner = document.getElementById('royal-scroll-inner');
-      return scrollInner ? scrollInner.scrollHeight : 3200;
+      const { inner } = getUnrollEls();
+      return inner ? inner.offsetHeight : 3200;
+    }
+
+    // Layout position (ignores transforms) of the sheet's top edge in the document
+    function getSheetDocTop() {
+      let el = getUnrollEls().sheet, top = 0;
+      while (el) { top += el.offsetTop; el = el.offsetParent; }
+      return top;
+    }
+
+    function measureRevealItems() {
+      const { inner } = getUnrollEls();
+      revealItems = Array.from(document.querySelectorAll('#royal-scroll-inner .reveal-item'))
+        .filter((el) => !el.classList.contains('is-visible'))
+        .map((el) => {
+          let top = 0, node = el;
+          while (node && node !== inner) { top += node.offsetTop; node = node.offsetParent; }
+          return { el, top };
+        });
+    }
+
+    function applyReveal() {
+      const { sheet, inner, roller, sheen } = getUnrollEls();
+      if (!sheet || !inner) return;
+      const full = getFullScrollHeight();
+      const shown = Math.max(0, Math.min(revealedHeight, full));
+      const hidden = full - shown;
+      sheet.style.transform = 'translate3d(0,' + (-hidden).toFixed(1) + 'px,0)';
+      inner.style.transform = 'translate3d(0,' + hidden.toFixed(1) + 'px,0)';
+      if (roller) roller.style.transform = 'translate3d(0,' + (-hidden).toFixed(1) + 'px,0)';
+      if (sheen) sheen.style.transform = 'translate3d(0,' + ((shown * 0.45) % 36 - 36).toFixed(1) + 'px,0)';
+
+      if (revealItems.length) {
+        revealItems = revealItems.filter(({ el, top }) => {
+          if (top + 40 < shown) { el.classList.add('is-visible'); return false; }
+          return true;
+        });
+      }
+    }
+
+    function unrollTick(now) {
+      const dt = Math.min(64, now - (lastTickTime || now));
+      lastTickTime = now;
+      const diff = targetRevealHeight - revealedHeight;
+      if (Math.abs(diff) < 0.4) {
+        revealedHeight = targetRevealHeight;
+        applyReveal();
+        unrollRaf = null;
+        lastTickTime = 0;
+        return;
+      }
+      // Critically-damped style easing (~200ms time constant), smooth at any frame rate
+      revealedHeight += diff * (1 - Math.exp(-dt / 200));
+      applyReveal();
+      unrollRaf = requestAnimationFrame(unrollTick);
+    }
+
+    function startUnrollLoop() {
+      if (!unrollRaf) unrollRaf = requestAnimationFrame(unrollTick);
     }
 
     function updateScrollUnrollPosition() {
-      const scrollSheet = document.getElementById('royal-scroll-sheet');
-      const bottomSheen = document.getElementById('bottom-roller-sheen');
-      if (!scrollSheet || !hasUnrolled) return;
-
-      const fullHeight = getFullScrollHeight();
-      // Keep the bottom roller positioned near the lower edge of the viewport so the parchment
-      // physically unrolls downward as you scroll through each section one by one.
-      const targetHeight = Math.min(
-        fullHeight,
-        Math.max(initialUnrollHeight, Math.round(window.scrollY + window.innerHeight * 0.84))
-      );
-
-      if (targetHeight > currentAnimatedHeight) {
-        currentAnimatedHeight = targetHeight;
-        scrollSheet.style.height = currentAnimatedHeight + 'px';
-      }
-
-      if (bottomSheen) {
-        bottomSheen.style.backgroundPosition = '0px ' + Math.round(currentAnimatedHeight * 0.45) + 'px';
+      if (!hasUnrolled || entryRunning) return;
+      const full = getFullScrollHeight();
+      const doc = document.documentElement;
+      const atBottom = window.scrollY + window.innerHeight >= doc.scrollHeight - 4;
+      // Keep the bottom roller near the lower edge of the viewport as the guest scrolls down
+      const wanted = atBottom
+        ? full
+        : window.scrollY + window.innerHeight * 0.84 - getSheetDocTop();
+      const target = Math.min(full, Math.max(entryFloor, wanted));
+      if (target > targetRevealHeight) {
+        targetRevealHeight = target;
+        startUnrollLoop();
       }
     }
 
@@ -904,51 +983,54 @@
       if (hasUnrolled) return;
       hasUnrolled = true;
 
-      const scrollSheet = document.getElementById('royal-scroll-sheet');
-      const bottomSheen = document.getElementById('bottom-roller-sheen');
-      const heroSection = scrollSheet ? scrollSheet.querySelector('section') : null;
+      const { sheet } = getUnrollEls();
+      if (!sheet) return;
+      const heroSection = sheet.querySelector('section');
+      measureRevealItems();
 
-      if (!scrollSheet) return;
-
-      // Unroll slowly up to the bottom of the first section (Hero + Lord Ganesha) on entry.
-      // All subsequent sections stay rolled inside the bottom roller until the user scrolls down!
-      const targetEntryHeight = heroSection
+      // Unroll slowly down to the end of the first section on entry; the rest follows scrolling.
+      const entryTarget = heroSection
         ? Math.min(heroSection.offsetHeight + 24, Math.round(window.innerHeight * 0.86))
         : Math.round(window.innerHeight * 0.82);
 
-      const duration = 3000; // Slow 3-second entrance unroll
+      const duration = 3000;
       const startTime = performance.now();
+      const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+      entryRunning = true;
 
-      function easeInOutCubic(t) {
-        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      }
-
-      function stepUnroll(now) {
-        const elapsed = now - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-        const eased = easeInOutCubic(progress);
-        currentAnimatedHeight = Math.round(targetEntryHeight * eased);
-        initialUnrollHeight = currentAnimatedHeight;
-
-        scrollSheet.style.height = currentAnimatedHeight + 'px';
-
-        if (bottomSheen) {
-          bottomSheen.style.backgroundPosition = '0px ' + Math.round(currentAnimatedHeight * 0.45) + 'px';
-        }
-
+      function stepEntry(now) {
+        const progress = Math.min((now - startTime) / duration, 1);
+        revealedHeight = entryTarget * easeInOutCubic(progress);
+        applyReveal();
         if (progress < 1) {
-          requestAnimationFrame(stepUnroll);
+          requestAnimationFrame(stepEntry);
         } else {
+          entryRunning = false;
+          entryFloor = entryTarget;
+          targetRevealHeight = revealedHeight;
           updateScrollUnrollPosition();
         }
       }
-
-      requestAnimationFrame(stepUnroll);
+      requestAnimationFrame(stepEntry);
 
       if (withMusic) {
         startAmbientMusic();
       }
     }
+
+    // Keep everything aligned when fonts/images load or the screen rotates
+    (function watchUnrollSize() {
+      const { inner } = getUnrollEls();
+      if (!inner) return;
+      const refresh = () => {
+        if (hasUnrolled) measureRevealItems();
+        applyReveal();
+        updateScrollUnrollPosition();
+      };
+      if ('ResizeObserver' in window) new ResizeObserver(refresh).observe(inner);
+      window.addEventListener('resize', refresh, { passive: true });
+      applyReveal();
+    })();
 
     // Start the unrolling animation after the initial closed frame is painted
     (function initInviteGate() {
@@ -984,7 +1066,6 @@
 
     // Physically unroll the bottom roller downward as the user scrolls down the page
     window.addEventListener('scroll', updateScrollUnrollPosition, { passive: true });
-    window.addEventListener('resize', updateScrollUnrollPosition, { passive: true });
 
     /* =========================================================================
        2. BILINGUAL CONTENT DICTIONARY (HINDI DEFAULT & ENGLISH)
@@ -1600,7 +1681,7 @@
     );
 
     document.querySelectorAll('.reveal-item').forEach((el) => {
-      revealObserver.observe(el);
+      if (!el.closest('#royal-scroll-inner')) revealObserver.observe(el);
     });
 
     // Subtle Floating Petals Canvas
